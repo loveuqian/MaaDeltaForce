@@ -197,8 +197,8 @@ class MainWindow(MSFluentWindow):
             CoachMarkStep(
                 title="第二步：选择制造规划策略",
                 description=(
-                    "默认「联机最高时薪」会自动同步全网实时行情，为每个工作台自动选择每小时净利最高的物品；"
-                    "若想按自定义顺序制造，也可切换为「静态队列」并在左侧「队列」页编排。"
+                    "默认「静态队列」会按左侧「队列」页保存的 user_config.yaml 部门队列顺序制造；"
+                    "若想自动同步全网实时行情、为每个工作台选择每小时净利最高的物品，可切换为「联机最高时薪」。"
                 ),
                 target_getter=lambda: dp.combo_mode,
                 before_show=go_dash,

@@ -437,7 +437,7 @@ class DashboardPage(ScrollArea):
 
     def _sync_controls_from_settings(self) -> None:
         env = str(self.state.gui_settings.get("env", "prod"))
-        mode = str(self.state.gui_settings.get("plan_mode", "profit"))
+        mode = str(self.state.gui_settings.get("plan_mode", "queue"))
 
         self.combo_env.blockSignals(True)
         self.combo_env.setCurrentIndex(1 if env == "dev" else 0)
@@ -498,19 +498,19 @@ class DashboardPage(ScrollArea):
             self.state.save_gui_settings({"preview_refresh_interval_ms": ms})
 
     def _on_start_loop(self) -> None:
-        is_profit = self.state.gui_settings.get("plan_mode", "profit") == "profit"
+        is_profit = self.state.gui_settings.get("plan_mode", "queue") == "profit"
         task = "BlackSiteProfitLoopEntry" if is_profit else "BlackSiteCraftLoopEntry"
         label = "联机最高时薪循环挂机" if is_profit else "静态队列循环挂机"
         self.state.start_maa_task(task, label)
 
     def _on_start_once(self) -> None:
-        is_profit = self.state.gui_settings.get("plan_mode", "profit") == "profit"
+        is_profit = self.state.gui_settings.get("plan_mode", "queue") == "profit"
         task = "BlackSiteProfitCraftEntry" if is_profit else "BlackSiteAutoCraftEntry"
         label = "单次联机收菜与制造" if is_profit else "单次静态队列制造"
         self.state.start_maa_task(task, label)
 
     def _on_start_dry(self) -> None:
-        is_profit = self.state.gui_settings.get("plan_mode", "profit") == "profit"
+        is_profit = self.state.gui_settings.get("plan_mode", "queue") == "profit"
         task = "BlackSiteProfitCraftEntry" if is_profit else "BlackSiteAutoCraftEntry"
         self.state.start_maa_task(task, "仅识别状态 (Dry-Run)", dry_run=True)
 

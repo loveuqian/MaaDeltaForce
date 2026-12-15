@@ -94,7 +94,7 @@ DEFAULT_GUI_SETTINGS: dict[str, Any] = {
     "env": "prod",
     "controller": "auto",
     "cdp_port": 9229,
-    "plan_mode": "profit",
+    "plan_mode": "queue",
     "profit_level": "all",
     "save_draw": False,
     "theme": "dark",
