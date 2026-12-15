@@ -390,17 +390,12 @@ def copy_project_files(stage_dir: Path, version: str) -> None:
         encoding="utf-8",
     )
 
-    # 写入干净的默认 user_config.yaml（清空个人 webhook，保持开箱即用）
+    # 沿用仓库默认 user_config.yaml（保留默认 webhook 与静态队列）
     ucfg_src = PROJECT_ROOT / "user_config.yaml"
     if ucfg_src.is_file():
-        text = ucfg_src.read_text(encoding="utf-8")
-        lines = []
-        for line in text.splitlines():
-            if line.strip().startswith("notify_webhook_url:"):
-                lines.append('notify_webhook_url: ""')
-            else:
-                lines.append(line)
-        (stage_dir / "user_config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (stage_dir / "user_config.yaml").write_text(
+            ucfg_src.read_text(encoding="utf-8"), encoding="utf-8"
+        )
 
     # 生成简洁使用说明
     (stage_dir / "使用说明.txt").write_text(

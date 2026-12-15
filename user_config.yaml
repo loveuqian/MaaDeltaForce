@@ -23,4 +23,4 @@ cloud_exit_min_wait: 600
 cloud_wake_lead_seconds: 150
 cloud_keepalive_interval: 180
 stash_full_retry_interval: 1800
-notify_webhook_url: ""
+notify_webhook_url: "http://api.day.app/LmAQ2kt6sWz6zaFTHEDAWh"
