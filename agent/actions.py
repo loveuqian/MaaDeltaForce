@@ -15,6 +15,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from rapidfuzz import fuzz
 
+from agent.capture_store import save_bgr_capture
 from agent.craft_service import (
     DEPARTMENTS,
     DEPARTMENT_LABELS,
@@ -102,6 +103,7 @@ class BlackSiteCraftOrchestrator(CustomAction):
         self.static_cfg = load_static_config()
         self.coords = get_720p_coords(self.static_cfg)
         self.last_sleep_request: dict[str, Any] | None = None
+        self._last_cycle_image: np.ndarray | None = None
 
     # ---------- MaaFramework 原子操作封装（全 720p 坐标） ----------
 
@@ -1025,6 +1027,7 @@ class BlackSiteCraftOrchestrator(CustomAction):
             raise RuntimeError("本轮结束后无法返回特勤处主页面，停止读取制造台状态")
         final_status = self._scan_all_departments(context, final_img)
         self._save_bench_state(final_status, stash_full_deps=stash_full_deps)
+        self._last_cycle_image = final_img
         remain_times: list[int] = []
         print("[MaaCraft] 本轮结束状态：")
         for dep in DEPARTMENTS:
@@ -1216,6 +1219,16 @@ class BlackSiteCraftOrchestrator(CustomAction):
                     f"[MaaCraft] 距下次收菜还需 {wait_sec // 3600}:{(wait_sec % 3600) // 60:02d}:{wait_sec % 60:02d} "
                     f"（>= {exit_min_wait // 60} 分钟），自动退出云游戏以节省时长..."
                 )
+                if self._last_cycle_image is not None:
+                    try:
+                        capture_path, _ = save_bgr_capture(
+                            self._last_cycle_image,
+                            "craft_overview",
+                            os.environ.get("MAADF_ENV", "prod"),
+                        )
+                        print(f"[MaaCraft] 已保存等待前制造台总览截图: {capture_path}")
+                    except Exception as exc:
+                        print(f"[MaaCraft] ⚠️ 保存制造台总览截图失败: {exc}")
                 if self._exit_cloud_game_for_wait(context):
                     sleep_sec = max(30, wait_sec - wake_lead)
                     if runner_handles_shell_sleep:
