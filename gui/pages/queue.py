@@ -60,7 +60,8 @@ class QueuePage(ScrollArea):
         top.addLayout(title_col, 1)
 
         self.btn_reload = PushButton(FluentIcon.SYNC, "重新加载", container)
-        self.btn_save = PrimaryPushButton(FluentIcon.SAVE, "保存当前部门队列", container)
+        self.btn_save = PrimaryPushButton(FluentIcon.SAVE, "保存全部队列", container)
+        self.btn_save.setToolTip("一次保存 4 个部门当前编辑的静态制造队列")
         top.addWidget(self.btn_reload)
         top.addWidget(self.btn_save)
         layout.addLayout(top)
@@ -246,4 +247,4 @@ class QueuePage(ScrollArea):
             self._render_table()
 
     def _on_save(self) -> None:
-        self.state.save_department_queue(self.current_dep, self._queues[self.current_dep])
+        self.state.save_department_queues({dep: list(self._queues.get(dep) or []) for dep in DEPARTMENTS})

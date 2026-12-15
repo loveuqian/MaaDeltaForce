@@ -613,16 +613,18 @@ class AppState(QObject):
         with USER_CONFIG_PATH.open("w", encoding="utf-8") as f:
             ryaml.dump(ucfg, f)
 
-    def save_department_queue(self, dep: str, entries: list[tuple[str, int]]) -> None:
+    def save_department_queues(self, queues: dict[str, list[tuple[str, int]]]) -> None:
         ryaml = YAML()
         ryaml.indent(mapping=2, sequence=4, offset=2)
         ryaml.preserve_quotes = True
         ryaml.width = 120
         with USER_CONFIG_PATH.open("r", encoding="utf-8") as f:
             ucfg = ryaml.load(f) or {}
-        if not entries:
-            ucfg[dep] = None
-        else:
+        for dep in DEPARTMENTS:
+            entries = queues.get(dep) or []
+            if not entries:
+                ucfg[dep] = None
+                continue
             seq = CommentedSeq()
             for name, qty in entries:
                 row = CommentedSeq([str(name), int(qty)])
@@ -631,7 +633,7 @@ class AppState(QObject):
             ucfg[dep] = seq
         with USER_CONFIG_PATH.open("w", encoding="utf-8") as f:
             ryaml.dump(ucfg, f)
-        self.toast_requested.emit("success", "队列已保存", f"{DEPARTMENT_LABELS[dep]} 静态制造队列已写入 user_config.yaml")
+        self.toast_requested.emit("success", "队列已保存", f"{len(DEPARTMENTS)} 个部门的静态制造队列已写入 user_config.yaml")
 
     # ---------- 收益与排除管理 ----------
 
