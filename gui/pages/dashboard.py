@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -78,11 +78,22 @@ class BenchCard(CardWidget):
         root.addLayout(top)
 
         # Main metric row (countdown or status)
+        metric_row = QHBoxLayout()
+        metric_row.setSpacing(6)
         self.timer_lbl = QLabel("--:--:--", self)
         font = QFont("Consolas", 19, QFont.Weight.Bold)
         font.setStyleHint(QFont.StyleHint.Monospace)
         self.timer_lbl.setFont(font)
-        root.addWidget(self.timer_lbl)
+        metric_row.addWidget(self.timer_lbl)
+        metric_row.addStretch(1)
+        eta_col = QVBoxLayout()
+        eta_col.setSpacing(0)
+        eta_col.addStretch(1)
+        self.eta_lbl = CaptionLabel("", self)
+        self.eta_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        eta_col.addWidget(self.eta_lbl)
+        metric_row.addLayout(eta_col)
+        root.addLayout(metric_row)
 
         # Bottom recommendation row
         bot = QHBoxLayout()
@@ -99,6 +110,8 @@ class BenchCard(CardWidget):
         pal = surface_palette()
         self.sub_lbl.setStyleSheet(f"color: {pal['muted']};")
         self.rec_lbl.setStyleSheet(f"color: {pal['muted']};")
+        self.eta_lbl.setStyleSheet(f"color: {pal['muted']}; font-weight: 600;")
+        self.eta_lbl.setText("")
         self.timer_lbl.setStyleSheet(f"color: {'#F8FAFC' if pal['log_bg'] == '#0D1117' else '#0F172A'};")
 
         if state.status == "crafting":
@@ -107,6 +120,11 @@ class BenchCard(CardWidget):
                 badge_stylesheet("rgba(16, 185, 129, 0.16)", "#34D399", "rgba(16, 185, 129, 0.35)")
             )
             self.timer_lbl.setText(format_seconds(state.remaining_sec))
+            if state.finish_ts > 0:
+                finish_dt = datetime.fromtimestamp(state.finish_ts)
+            else:
+                finish_dt = datetime.now() + timedelta(seconds=max(0, int(state.remaining_sec)))
+            self.eta_lbl.setText(finish_dt.strftime("%H:%M"))
         elif state.status == "claiming":
             self.badge_lbl.setText("领取中")
             self.badge_lbl.setStyleSheet(
