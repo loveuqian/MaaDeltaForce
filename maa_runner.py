@@ -28,6 +28,7 @@ from maa.toolkit import Toolkit
 
 from agent.actions import BlackSiteCraftOrchestrator, BlackSiteFetchProfitsAction
 from cdp_controller import CdpCloudController
+from launch_cloud_shell import cloud_shell_window_regex
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -124,7 +125,7 @@ def find_target_hwnd(class_regex: str, window_regex: str) -> tuple[int, str, str
 
 
 def _cloud_shell_window_regex(env_name: str) -> str:
-    return r"^DeltaForce CloudShell \[DEV\]$" if env_name == "dev" else r"^DeltaForce CloudShell$"
+    return cloud_shell_window_regex(env_name)
 
 
 def _is_hwnd_alive(hwnd: int) -> bool:

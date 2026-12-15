@@ -18,6 +18,7 @@ from maa.tasker import Tasker
 from maa.toolkit import Toolkit
 
 from cdp_controller import CdpCloudController
+from launch_cloud_shell import cloud_shell_window_regex
 from maa_runner import find_target_hwnd
 
 
@@ -52,7 +53,7 @@ def main() -> int:
         print(f"[Capture][{args.env.upper()}] 通过 CDP 连接 127.0.0.1:{args.cdp_port}")
         ctrl = CdpCloudController(host="127.0.0.1", port=args.cdp_port)
     elif ctrl_mode == "cloud":
-        win_regex = r"^DeltaForce CloudShell \[DEV\]$" if args.env == "dev" else r"^DeltaForce CloudShell$"
+        win_regex = cloud_shell_window_regex(args.env)
         hwnd, cls, title = find_target_hwnd(r"^MaaEnd\.CloudShell$", win_regex)
         print(f"[Capture][{args.env.upper()}] 已匹配窗口: HWND={hwnd}, class={cls!r}, title={title!r}")
         ctrl = Win32Controller(

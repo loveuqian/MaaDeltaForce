@@ -33,6 +33,7 @@ from gui.pages.settings import SettingsPage
 from gui.state import AppState
 from gui.theme import ACCENT_COLOR, build_app_icon
 from gui.update_dialog import UpdateDialog
+from launch_cloud_shell import instance_name
 
 
 class CloseConfirmDialog(MessageBoxBase):
@@ -89,7 +90,7 @@ class MainWindow(MSFluentWindow):
         self._apply_theme(str(self.state.gui_settings.get("theme", "dark")))
         setThemeColor(str(self.state.gui_settings.get("accent_color", ACCENT_COLOR)))
 
-        self.setWindowTitle("DeltaForceMaa · 特勤处自动化控制台")
+        self.setWindowTitle(f"DeltaForceMaa · 特勤处自动化控制台 [{instance_name()}]")
         self.app_icon = build_app_icon(64)
         self.setWindowIcon(self.app_icon)
         self.resize(1220, 820)
@@ -139,7 +140,7 @@ class MainWindow(MSFluentWindow):
 
     def _init_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(self.app_icon, self)
-        self.tray_icon.setToolTip("DeltaForceMaa · 特勤处自动化控制台")
+        self.tray_icon.setToolTip(f"DeltaForceMaa · 特勤处自动化控制台 [{instance_name()}]")
 
         menu = QMenu(self)
         act_show = QAction("显示主界面", self)

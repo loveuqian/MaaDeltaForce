@@ -37,6 +37,20 @@ ENV_PROFILES = {
 }
 
 
+def instance_name() -> str:
+    """多开实例标识：默认取项目目录名（复制多份文件夹即多账号），MAADF_INSTANCE 可覆盖。"""
+    return os.environ.get("MAADF_INSTANCE", "").strip() or BASE_DIR.name
+
+
+def cloud_shell_title(env_name: str) -> str:
+    base = ENV_PROFILES.get(env_name, ENV_PROFILES["prod"])["title"]
+    return f"{base} [{instance_name()}]"
+
+
+def cloud_shell_window_regex(env_name: str) -> str:
+    return "^" + re.escape(cloud_shell_title(env_name)) + "$"
+
+
 WEBVIEW2_CLIENT_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 WEBVIEW2_DOWNLOAD_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
@@ -114,7 +128,7 @@ def build_command(args: argparse.Namespace) -> list[str]:
 
     profile = ENV_PROFILES[args.env]
     url = args.url or profile["url"]
-    title = args.title or profile["title"]
+    title = args.title or cloud_shell_title(args.env)
     debug_port = args.debug_port if args.debug_port is not None else profile["debug_port"]
     user_data_dir = Path(args.user_data_dir).resolve() if args.user_data_dir else profile["user_data_dir"].resolve()
 
@@ -160,7 +174,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="启动 DeltaForceSS 云游戏套壳浏览器（支持 prod / dev 环境隔离）")
     parser.add_argument("--env", choices=["prod", "dev"], default="prod", help="运行环境：prod=生产(无调试端口), dev=开发(开启 CDP 9229 + 独立缓存)")
     parser.add_argument("--url", default="", help="目标网址（留空则使用当前环境默认值）")
-    parser.add_argument("--title", default="", help="窗口标题（留空则按环境自动区分）")
+    parser.add_argument("--title", default="", help="窗口标题（留空则按环境 + 实例目录名自动区分）")
     parser.add_argument("--width", type=int, default=1280, help="客户区宽度 (默认: 1280)")
     parser.add_argument("--height", type=int, default=720, help="客户区高度 (默认: 720)")
     parser.add_argument("--user-data-dir", default="", help="自定义 WebView2 用户数据目录")

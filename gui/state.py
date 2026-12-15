@@ -40,6 +40,7 @@ from agent.updater import UpdateInfo, check_for_updates, get_current_version
 from gui.log_formatter import LogEntry, format_log_entry
 from launch_cloud_shell import (
     WEBVIEW2_DOWNLOAD_URL,
+    cloud_shell_window_regex,
     detect_dead_local_system_proxy,
     is_webview2_installed,
 )
@@ -272,7 +273,7 @@ def _find_preview_hwnd(env_name: str, controller: str) -> int:
         title_pat = re.compile(r"三角洲行动")
     else:
         cls_pat = re.compile(r"^MaaEnd\.CloudShell$")
-        title_pat = re.compile(r"^DeltaForce CloudShell \[DEV\]$" if env_name == "dev" else r"^DeltaForce CloudShell$")
+        title_pat = re.compile(cloud_shell_window_regex(env_name))
 
     found = 0
     enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
