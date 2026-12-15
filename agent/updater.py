@@ -31,7 +31,7 @@ from typing import Any, Callable
 
 from agent.craft_service import PROJECT_ROOT
 
-GITHUB_REPO = "quensol/MaaDeltaForce"
+GITHUB_REPO = "loveuqian/MaaDeltaForce"
 GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
 USER_AGENT = "MaaDeltaForce-Updater/1.0"
