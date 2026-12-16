@@ -179,6 +179,7 @@ class DashboardPage(ScrollArea):
     """总览与控制主界面。"""
 
     jump_to_logs = Signal()
+    AUTO_START_DELAY_SEC = 10
 
     def __init__(self, state: AppState, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -245,11 +246,16 @@ class DashboardPage(ScrollArea):
         self.btn_stop = PushButton(FluentIcon.CLOSE, "停止任务", self.hero_card)
         self.btn_stop.setFixedHeight(34)
         self.btn_stop.setEnabled(False)
+        self.btn_auto_start = PushButton(FluentIcon.PLAY, f"自动启动 ({self.AUTO_START_DELAY_SEC}s)", self.hero_card)
+        self.btn_auto_start.setFixedHeight(34)
+        self.btn_auto_start.setFixedWidth(130)
+        self.btn_auto_start.setEnabled(False)
 
         btn_row.addWidget(self.btn_loop)
         btn_row.addWidget(self.btn_once)
         btn_row.addWidget(self.btn_dry)
         btn_row.addWidget(self.btn_stop)
+        btn_row.addWidget(self.btn_auto_start)
         btn_row.addStretch(1)
         hero_layout.addLayout(btn_row)
         layout.addWidget(self.hero_card)
@@ -404,12 +410,14 @@ class DashboardPage(ScrollArea):
         cap = self.state._latest_capture_path()
         if cap.is_file():
             self._update_preview(str(cap))
+        self._start_auto_countdown()
 
     def _connect_signals(self) -> None:
         self.btn_loop.clicked.connect(self._on_start_loop)
         self.btn_once.clicked.connect(self._on_start_once)
         self.btn_dry.clicked.connect(self._on_start_dry)
         self.btn_stop.clicked.connect(self.state.stop_maa_task)
+        self.btn_auto_start.clicked.connect(self._on_auto_start_clicked)
         self.btn_shell.clicked.connect(lambda: self.state.launch_cloud_shell())
         self.btn_enter.clicked.connect(lambda: self.state.start_maa_task("EnterBlackSiteEntry", "自动进入特勤处"))
         self.btn_exit_cloud.clicked.connect(lambda: self.state.start_maa_task("ExitCloudGameEntry", "退出云游戏"))
@@ -514,6 +522,36 @@ class DashboardPage(ScrollArea):
         if 0 <= idx < len(PREVIEW_REFRESH_PRESETS):
             ms = PREVIEW_REFRESH_PRESETS[idx][0]
             self.state.save_gui_settings({"preview_refresh_interval_ms": ms})
+
+    def _start_auto_countdown(self) -> None:
+        """打开软件即开始倒计时，归零自动启动无人值守循环；期间点按钮或任务已启动则取消。"""
+        self._auto_left = self.AUTO_START_DELAY_SEC
+        self.btn_auto_start.setEnabled(True)
+        self.btn_auto_start.setText(f"自动启动 ({self._auto_left}s)")
+        self._auto_timer = QTimer(self)
+        self._auto_timer.timeout.connect(self._tick_auto_countdown)
+        self._auto_timer.start(1000)
+
+    def _tick_auto_countdown(self) -> None:
+        self._auto_left -= 1
+        if self._auto_left > 0:
+            self.btn_auto_start.setText(f"自动启动 ({self._auto_left}s)")
+            return
+        self._stop_auto_countdown()
+        if not self.state.is_running:
+            self._on_start_loop()
+
+    def _on_auto_start_clicked(self) -> None:
+        """倒计时期间点按钮 = 取消自动启动。"""
+        if getattr(self, "_auto_timer", None) and self._auto_timer.isActive():
+            self._stop_auto_countdown()
+
+    def _stop_auto_countdown(self) -> None:
+        timer = getattr(self, "_auto_timer", None)
+        if timer:
+            timer.stop()
+        self.btn_auto_start.setEnabled(False)
+        self.btn_auto_start.setText("自动启动")
 
     def _on_start_loop(self) -> None:
         is_profit = self.state.gui_settings.get("plan_mode", "queue") == "profit"
