@@ -40,6 +40,7 @@ from agent.updater import UpdateInfo, check_for_updates, get_current_version
 from gui.log_formatter import LogEntry, format_log_entry
 from launch_cloud_shell import (
     WEBVIEW2_DOWNLOAD_URL,
+    close_instance_cloud_shell,
     cloud_shell_window_regex,
     detect_dead_local_system_proxy,
     is_webview2_installed,
@@ -892,16 +893,31 @@ class AppState(QObject):
         self.task_state_changed.emit(True, task_label)
         proc.start(_resolve_python_exe(), args)
 
+    def _close_own_cloud_shell(self) -> None:
+        """按实例名关闭本账号云游戏外壳，不影响其他多开实例。"""
+        env_name = str(self.gui_settings.get("env", "prod"))
+        try:
+            closed = close_instance_cloud_shell(env_name)
+            if closed:
+                self.log_received.emit("[GUI] 已关闭本实例云游戏外壳，其他账号窗口不受影响")
+        except Exception as exc:
+            self.log_received.emit(f"[GUI] 关闭云游戏外壳失败: {exc}")
+
     def stop_maa_task(self) -> None:
-        if not self.is_running or self._runner_proc is None:
-            return
-        self.log_received.emit("[GUI] 正在停止当前任务...")
-        self._runner_proc.terminate()
-        QTimer.singleShot(2500, self._force_kill_if_still_running)
+        """停止任务并关闭本账号云游戏外壳，避免无谓消耗云游戏时长。"""
+        if self.is_running and self._runner_proc is not None:
+            self.log_received.emit("[GUI] 正在停止当前任务...")
+            self._runner_proc.terminate()
+            QTimer.singleShot(2500, self._force_kill_if_still_running)
+        self._close_own_cloud_shell()
 
     def _force_kill_if_still_running(self) -> None:
         if self._runner_proc is not None and self._runner_proc.state() != QProcess.ProcessState.NotRunning:
             self._runner_proc.kill()
+
+    def shutdown(self) -> None:
+        """退出软件：停任务并关闭本账号云游戏外壳，不影响其他多开实例。"""
+        self.stop_maa_task()
 
     def _on_proc_output(self) -> None:
         if self._runner_proc is None:

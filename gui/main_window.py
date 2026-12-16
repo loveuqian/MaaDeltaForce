@@ -313,8 +313,7 @@ class MainWindow(MSFluentWindow):
     def _apply_update_and_quit(self, apply_mode: str, payload_path: str) -> None:
         try:
             self._force_quit = True
-            if self.state.is_running:
-                self.state.stop_maa_task()
+            self.state.shutdown()
             self.tray_icon.hide()
             path = Path(payload_path)
             if apply_mode == "installer":
@@ -398,15 +397,13 @@ class MainWindow(MSFluentWindow):
 
     def _quit_app(self) -> None:
         self._force_quit = True
-        if self.state.is_running:
-            self.state.stop_maa_task()
+        self.state.shutdown()
         self.tray_icon.hide()
         QApplication.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._force_quit:
-            if self.state.is_running:
-                self.state.stop_maa_task()
+            self.state.shutdown()
             self.tray_icon.hide()
             super().closeEvent(event)
             return
@@ -430,7 +427,6 @@ class MainWindow(MSFluentWindow):
             self._minimize_to_tray()
             return
 
-        if self.state.is_running:
-            self.state.stop_maa_task()
+        self.state.shutdown()
         self.tray_icon.hide()
         super().closeEvent(event)

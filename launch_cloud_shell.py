@@ -51,6 +51,54 @@ def cloud_shell_window_regex(env_name: str) -> str:
     return "^" + re.escape(cloud_shell_title(env_name)) + "$"
 
 
+def close_instance_cloud_shell(env_name: str, timeout_sec: float = 3.0) -> int:
+    """仅关闭当前实例标题对应的外壳窗口，按实例名隔离，绝不误杀其他多开账号。"""
+    if os.name != "nt":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    title_pat = re.compile(cloud_shell_window_regex(env_name))
+    hwnds: list[int] = []
+    enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        cls_buf = ctypes.create_unicode_buffer(256)
+        title_buf = ctypes.create_unicode_buffer(512)
+        user32.GetClassNameW(hwnd, cls_buf, 256)
+        user32.GetWindowTextW(hwnd, title_buf, 512)
+        if cls_buf.value == "MaaEnd.CloudShell" and title_pat.search(title_buf.value):
+            hwnds.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(enum_proc_t(_cb), 0)
+    if not hwnds:
+        return 0
+    for hwnd in hwnds:
+        user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)  # WM_CLOSE
+    deadline = time.time() + max(0.5, timeout_sec)
+    while time.time() < deadline and any(user32.IsWindow(wintypes.HWND(h)) for h in hwnds):
+        time.sleep(0.1)
+    remaining = [h for h in hwnds if user32.IsWindow(wintypes.HWND(h))]
+    if remaining:
+        kernel32 = ctypes.windll.kernel32
+        pids: set[int] = set()
+        for hwnd in remaining:
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+            if pid.value:
+                pids.add(int(pid.value))
+        for pid in pids:
+            handle = kernel32.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
+            if handle:
+                try:
+                    kernel32.TerminateProcess(handle, 0)
+                finally:
+                    kernel32.CloseHandle(handle)
+    return len(hwnds)
+
+
 WEBVIEW2_CLIENT_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 WEBVIEW2_DOWNLOAD_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
