@@ -55,6 +55,7 @@ RELEASE_MODE_PATH = PROJECT_ROOT / "config" / "release_mode.json"
 GUI_SESSION_LOG_PATH = PROJECT_ROOT / "debug" / "gui_session.log"
 _GUI_SESSION_ROTATE_BYTES = 2 * 1024 * 1024
 _GUI_SESSION_KEEP_BYTES = 1024 * 1024
+STUCK_IDLE_LIMIT_SEC = 600
 _RE_LOG_SPAM_SIG = re.compile(r"^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\]\[[A-Z]{3}\]\[Px\d+\]\[Tx\d+\]")
 
 
@@ -393,11 +394,19 @@ class CaptureWorker(QThread):
     captured = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, env_name: str, controller: str, cdp_port: int, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        env_name: str,
+        controller: str,
+        cdp_port: int,
+        parent: QObject | None = None,
+        tag: str = "gui_snap",
+    ) -> None:
         super().__init__(parent)
         self.env_name = env_name
         self.controller = controller
         self.cdp_port = cdp_port
+        self.tag = tag
 
     def run(self) -> None:
         try:
@@ -406,7 +415,7 @@ class CaptureWorker(QThread):
                 "-X",
                 "utf8",
                 str(PROJECT_ROOT / "capture_screen.py"),
-                "gui_snap",
+                self.tag,
                 "--env",
                 self.env_name,
                 "--no-ocr",
@@ -430,7 +439,13 @@ class CaptureWorker(QThread):
                 return
             latest = self._latest_path()
             if latest.is_file():
-                self.captured.emit(str(latest))
+                emit_path = str(latest)
+                if self.tag != "gui_snap":
+                    out_text = proc.stdout.decode("utf-8", errors="replace")
+                    m = re.search(r"截图成功\s*\([^)]*\):\s*(.+?)\s*$", out_text, re.M)
+                    if m and Path(m.group(1).strip()).is_file():
+                        emit_path = m.group(1).strip()
+                self.captured.emit(emit_path)
             else:
                 self.failed.emit("未生成最新截图文件")
         except Exception as exc:
@@ -544,6 +559,10 @@ class AppState(QObject):
         self._last_bench_mtime: float = 0.0
         self._capture_in_flight: bool = False
         self._cloud_sleeping_until: str = ""
+        self._stuck_armed: bool = False
+        self._stuck_suspended: bool = False
+        self._stuck_last_crafting: dict[str, float] = {}
+        self._stuck_started_at: float = 0.0
         self._window_visible: bool = True
         self._workers: list[QThread] = []
         self._raw_log_history: list[str] = []
@@ -898,6 +917,8 @@ class AppState(QObject):
         self._runner_proc = proc
         self._current_task_label = task_label
         self._stdout_buf = b""
+        self._reset_stuck_watchdog()
+        self._stuck_started_at = time.time()
 
         if self.is_release_mode:
             self.log_received.emit(f"═══ 启动任务 [{task_label}] ═══")
@@ -919,7 +940,10 @@ class AppState(QObject):
     def stop_maa_task(self) -> None:
         """停止任务并关闭本账号云游戏外壳，避免无谓消耗云游戏时长。"""
         was_running = self.is_running and self._runner_proc is not None
+        self._reset_stuck_watchdog()
         if was_running:
+            # 退出动画期间进程仍在运行，先挂起避免下一拍重新开启监控
+            self._stuck_suspended = True
             self.log_received.emit("[GUI] 正在停止当前任务...")
             self._runner_proc.terminate()
             QTimer.singleShot(2500, self._force_kill_if_still_running)
@@ -958,6 +982,7 @@ class AppState(QObject):
         self._runner_proc = None
         self._current_task_label = ""
         self._cloud_sleeping_until = ""
+        self._reset_stuck_watchdog()
         self.task_state_changed.emit(False, "")
         self.log_received.emit(f"═══ 任务结束 [{label}] (exit={exit_code}) ═══")
 
@@ -1165,6 +1190,102 @@ class AppState(QObject):
 
     # ---------- 定时器与文件监听 ----------
 
+    def _reset_stuck_watchdog(self) -> None:
+        self._stuck_armed = False
+        self._stuck_suspended = False
+        self._stuck_last_crafting.clear()
+        self._stuck_started_at = 0.0
+
+    def _all_benches_crafting(self) -> bool:
+        return all(
+            self.benches[dep].status == "crafting" and self.benches[dep].remaining_sec > 0
+            for dep in DEPARTMENTS
+        )
+
+    def _update_stuck_watchdog(self, now: float) -> None:
+        if not self.is_running or self._stuck_suspended:
+            return
+        all_crafting = self._all_benches_crafting()
+        if not self._stuck_armed:
+            if self._stuck_started_at <= 0:
+                return
+            if now - self._stuck_started_at < STUCK_IDLE_LIMIT_SEC:
+                return
+            minutes = STUCK_IDLE_LIMIT_SEC // 60
+            if all_crafting:
+                self._stuck_armed = True
+                for dep in DEPARTMENTS:
+                    self._stuck_last_crafting[dep] = now
+                self.log_received.emit(
+                    f"[GUI] 启动 {minutes} 分钟后已开启卡顿倒计时监控（4 个制造台均在倒计时制造中）"
+                )
+                self.notify_instance_action(
+                    f"✅ 卡顿监控正常：任务启动 {minutes} 分钟后，"
+                    "4 个制造台均在制造倒计时中，监控已开启"
+                )
+                return
+            pending_labels = "、".join(
+                DEPARTMENT_LABELS[dep]
+                for dep in DEPARTMENTS
+                if not (
+                    self.benches[dep].status == "crafting"
+                    and self.benches[dep].remaining_sec > 0
+                )
+            )
+            self._trigger_stuck_alert(
+                f"任务启动后 {minutes} 分钟，{pending_labels} 仍未进入制造倒计时，可能卡住或停摆"
+            )
+            return
+
+        newly_stuck: list[str] = []
+        for dep in DEPARTMENTS:
+            b = self.benches[dep]
+            if b.status == "crafting" and b.remaining_sec > 0:
+                self._stuck_last_crafting[dep] = now
+                continue
+            last_ts = self._stuck_last_crafting.get(dep)
+            if last_ts is None:
+                self._stuck_last_crafting[dep] = now
+                continue
+            if now - last_ts >= STUCK_IDLE_LIMIT_SEC:
+                newly_stuck.append(dep)
+        if not newly_stuck:
+            return
+
+        labels = "、".join(DEPARTMENT_LABELS[dep] for dep in newly_stuck)
+        minutes = STUCK_IDLE_LIMIT_SEC // 60
+        self._trigger_stuck_alert(
+            f"{labels} 已超过 {minutes} 分钟未出现新的制造倒计时，可能卡住或停摆"
+        )
+
+    def _trigger_stuck_alert(self, detail: str) -> None:
+        msg = f"{detail}，已触发自动截图"
+        self.log_received.emit(f"[GUI] ⚠️ 卡顿告警: {msg}")
+        self.toast_requested.emit("warning", "检测到制造台卡顿", msg)
+        self.capture_stuck_screenshot("stuck")
+        self.notify_instance_action(f"⚠️ 卡顿告警：{msg}")
+        self._stuck_armed = False
+        self._stuck_suspended = True
+        self._stuck_last_crafting.clear()
+        self.log_received.emit("[GUI] 卡顿监控已解除，等待人工处理（重新启动任务后恢复）")
+
+    def capture_stuck_screenshot(self, tag: str = "stuck") -> None:
+        env = str(self.gui_settings.get("env", "prod"))
+        ctrl = str(self.gui_settings.get("controller", "auto"))
+        port = int(self.gui_settings.get("cdp_port", 9229))
+        worker = CaptureWorker(env, ctrl, port, parent=self, tag=tag)
+        self._track_worker(worker)
+
+        def on_ok(path: str) -> None:
+            self.log_received.emit(f"[GUI] 已保存卡顿现场截图: {path}")
+
+        def on_err(err: str) -> None:
+            self.log_received.emit(f"[GUI] ⚠️ 卡顿现场截图失败: {err}")
+
+        worker.captured.connect(on_ok)
+        worker.failed.connect(on_err)
+        worker.start()
+
     def _on_second_tick(self) -> None:
         now = time.time()
         changed = False
@@ -1186,6 +1307,7 @@ class AppState(QObject):
         if changed:
             self.benches_updated.emit()
         self._poll_files(force=False)
+        self._update_stuck_watchdog(time.time())
 
     def _latest_capture_path(self) -> Path:
         prod_p = PROJECT_ROOT / "captures" / "latest.png"
