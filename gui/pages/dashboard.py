@@ -558,6 +558,7 @@ class DashboardPage(ScrollArea):
         task = "BlackSiteProfitLoopEntry" if is_profit else "BlackSiteCraftLoopEntry"
         label = "联机最高时薪循环挂机" if is_profit else "静态队列循环挂机"
         self.state.start_maa_task(task, label)
+        self.state.notify_instance_action("已启动无人值守循环")
 
     def _on_start_once(self) -> None:
         is_profit = self.state.gui_settings.get("plan_mode", "queue") == "profit"

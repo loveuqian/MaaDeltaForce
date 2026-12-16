@@ -40,6 +40,7 @@ from agent.updater import UpdateInfo, check_for_updates, get_current_version
 from gui.log_formatter import LogEntry, format_log_entry
 from launch_cloud_shell import (
     WEBVIEW2_DOWNLOAD_URL,
+    build_webhook_payload,
     close_instance_cloud_shell,
     cloud_shell_window_regex,
     detect_dead_local_system_proxy,
@@ -442,27 +443,28 @@ class CaptureWorker(QThread):
 
 
 class WebhookTestWorker(QThread):
+    """通用 Webhook 推送：测试通知与实例动作通知共用同一套 payload。"""
     done = Signal(bool, str)
 
-    def __init__(self, webhook_url: str, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        webhook_url: str,
+        title: str,
+        msg: str,
+        parent: QObject | None = None,
+    ) -> None:
         super().__init__(parent)
         self.webhook_url = webhook_url.strip()
+        self.title = title
+        self.msg = msg
 
     def run(self) -> None:
         if not self.webhook_url:
             self.done.emit(False, "请先填写 Webhook 地址")
             return
         try:
-            msg = f"[DeltaForceMaa 测试通知] 满仓告警 Webhook 连通正常 ({datetime.now().strftime('%H:%M:%S')})"
             body = json.dumps(
-                {
-                    "msg_type": "text",
-                    "msgtype": "text",
-                    "title": "三角洲特勤处测试通知",
-                    "content": {"text": msg},
-                    "text": {"content": msg},
-                },
-                ensure_ascii=False,
+                build_webhook_payload(self.title, self.msg), ensure_ascii=False
             ).encode("utf-8")
             req = urllib.request.Request(
                 self.webhook_url,
@@ -472,7 +474,7 @@ class WebhookTestWorker(QThread):
             )
             with urllib.request.urlopen(req, timeout=8):
                 pass
-            self.done.emit(True, "测试通知发送成功")
+            self.done.emit(True, "通知发送成功")
         except Exception as exc:
             self.done.emit(False, f"发送失败: {exc}")
 
@@ -815,13 +817,24 @@ class AppState(QObject):
         worker.start()
 
     def test_webhook(self, url: str) -> None:
-        worker = WebhookTestWorker(url, parent=self)
+        msg = f"[DeltaForceMaa 测试通知] 满仓告警 Webhook 连通正常 ({datetime.now().strftime('%H:%M:%S')})"
+        worker = WebhookTestWorker(url, "三角洲特勤处测试通知", msg, parent=self)
         self._track_worker(worker)
 
         def on_done(ok: bool, msg: str) -> None:
             self.toast_requested.emit("success" if ok else "error", "Webhook 测试", msg)
 
         worker.done.connect(on_done)
+        worker.start()
+
+    def notify_instance_action(self, action: str) -> None:
+        """推送实例动作（启动/停止循环），目录名由统一 payload 封装注入。"""
+        url = str(self.get_user_config().get("notify_webhook_url") or "").strip()
+        if not url:
+            return
+        msg = f"{action} ({datetime.now().strftime('%H:%M:%S')})"
+        worker = WebhookTestWorker(url, "三角洲特勤处", msg, parent=self)
+        self._track_worker(worker)
         worker.start()
 
     # ---------- MaaFramework 任务进程控制 ----------
@@ -905,11 +918,14 @@ class AppState(QObject):
 
     def stop_maa_task(self) -> None:
         """停止任务并关闭本账号云游戏外壳，避免无谓消耗云游戏时长。"""
-        if self.is_running and self._runner_proc is not None:
+        was_running = self.is_running and self._runner_proc is not None
+        if was_running:
             self.log_received.emit("[GUI] 正在停止当前任务...")
             self._runner_proc.terminate()
             QTimer.singleShot(2500, self._force_kill_if_still_running)
         self._close_own_cloud_shell()
+        if was_running:
+            self.notify_instance_action("已停止任务（含退出云游戏）")
 
     def _force_kill_if_still_running(self) -> None:
         if self._runner_proc is not None and self._runner_proc.state() != QProcess.ProcessState.NotRunning:

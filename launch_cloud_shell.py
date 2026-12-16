@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 try:
     import winreg
@@ -49,6 +50,20 @@ def cloud_shell_title(env_name: str) -> str:
 
 def cloud_shell_window_regex(env_name: str) -> str:
     return "^" + re.escape(cloud_shell_title(env_name)) + "$"
+
+
+def build_webhook_payload(title: str, msg: str) -> dict[str, Any]:
+    """统一通知 payload：标题与正文都带实例目录名，多开时能分辨是哪个账号。"""
+    inst = instance_name()
+    tagged_msg = f"[{inst}] {msg}"
+    return {
+        "msg_type": "text",
+        "msgtype": "text",
+        "title": f"{title} · {inst}",
+        "body": tagged_msg,
+        "content": {"text": tagged_msg},
+        "text": {"content": tagged_msg},
+    }
 
 
 def close_instance_cloud_shell(env_name: str, timeout_sec: float = 3.0) -> int:

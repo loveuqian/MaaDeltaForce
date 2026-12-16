@@ -16,6 +16,8 @@ from maa.custom_action import CustomAction
 from rapidfuzz import fuzz
 
 from agent.capture_store import save_bgr_capture
+from launch_cloud_shell import build_webhook_payload
+
 from agent.craft_service import (
     DEPARTMENTS,
     DEPARTMENT_LABELS,
@@ -583,13 +585,7 @@ class BlackSiteCraftOrchestrator(CustomAction):
         if webhook_url:
             try:
                 body = json.dumps(
-                    {
-                        "msg_type": "text",
-                        "msgtype": "text",
-                        "title": "三角洲账号安全验证提醒",
-                        "content": {"text": msg},
-                        "text": {"content": msg},
-                    },
+                    build_webhook_payload("三角洲账号安全验证提醒", msg),
                     ensure_ascii=False,
                 ).encode("utf-8")
                 req = urllib.request.Request(
@@ -730,13 +726,7 @@ class BlackSiteCraftOrchestrator(CustomAction):
         if webhook_url:
             try:
                 body = json.dumps(
-                    {
-                        "msg_type": "text",
-                        "msgtype": "text",
-                        "title": "三角洲特勤处满仓提醒",
-                        "content": {"text": msg},
-                        "text": {"content": msg},
-                    },
+                    build_webhook_payload("三角洲特勤处满仓提醒", msg),
                     ensure_ascii=False,
                 ).encode("utf-8")
                 req = urllib.request.Request(
