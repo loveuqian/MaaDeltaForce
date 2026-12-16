@@ -2,7 +2,7 @@
     "interface_version": 2,
     "name": "DeltaForceMaa",
     "label": "三角洲行动特勤处助手 (MaaFramework)",
-    "version": "v1.0.7",
+    "version": "v1.0.8",
     "github": "https://github.com/loveuqian/MaaDeltaForce",
     "description": "基于 MaaFramework + Edge WebView2 套壳浏览器的《三角洲行动》特勤处后台自动制造工具。",
     "agent": {
