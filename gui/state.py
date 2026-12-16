@@ -12,7 +12,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QThread, QTimer, Signal
 from PySide6.QtGui import QImage
@@ -56,6 +56,9 @@ GUI_SESSION_LOG_PATH = PROJECT_ROOT / "debug" / "gui_session.log"
 _GUI_SESSION_ROTATE_BYTES = 2 * 1024 * 1024
 _GUI_SESSION_KEEP_BYTES = 1024 * 1024
 STUCK_IDLE_LIMIT_SEC = 600
+STUCK_AUTO_RESTART_MAX = 3
+STUCK_AUTO_RESTART_DELAY_MS = 5000
+STUCK_AUTO_RESTART_STABLE_SEC = 1800
 _RE_LOG_SPAM_SIG = re.compile(r"^\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\]\[[A-Z]{3}\]\[Px\d+\]\[Tx\d+\]")
 
 
@@ -537,6 +540,7 @@ class AppState(QObject):
     toast_requested = Signal(str, str, str)  # level(info|success|warning|error), title, content
     update_check_finished = Signal(object, bool)  # UpdateInfo, manual
     update_check_failed = Signal(str, bool)  # err, manual
+    stuck_capture_done = Signal(int, bool)  # token, ok
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -552,7 +556,9 @@ class AppState(QObject):
         self.benches: dict[str, BenchState] = {dep: BenchState(dep=dep) for dep in DEPARTMENTS}
 
         self._runner_proc: QProcess | None = None
+        self._current_task_name: str = ""
         self._current_task_label: str = ""
+        self._current_task_dry_run: bool = False
         self._stdout_buf: bytes = b""
         self._last_capture_mtime: float = 0.0
         self._last_alert_mtime: float = 0.0
@@ -562,7 +568,16 @@ class AppState(QObject):
         self._stuck_armed: bool = False
         self._stuck_suspended: bool = False
         self._stuck_last_crafting: dict[str, float] = {}
+        self._stuck_armed_at: float = 0.0
         self._stuck_started_at: float = 0.0
+        self._stuck_auto_attempts: int = 0
+        self._stuck_auto_task_name: str = ""
+        self._stuck_auto_task_label: str = ""
+        self._stuck_auto_task_dry_run: bool = False
+        self._stuck_auto_pending_restart: bool = False
+        self._stuck_give_up_in_progress: bool = False
+        self._stuck_after_capture: str = ""
+        self._stuck_capture_token: int = 0
         self._window_visible: bool = True
         self._workers: list[QThread] = []
         self._raw_log_history: list[str] = []
@@ -572,6 +587,7 @@ class AppState(QObject):
 
         self._load_bench_state()
         self.log_received.connect(self._on_raw_log_received)
+        self.stuck_capture_done.connect(self._on_stuck_capture_done)
 
         # 1 秒心跳：驱动制造倒计时递减 + 监听截图/满仓告警文件更新
         self._tick_timer = QTimer(self)
@@ -862,10 +878,14 @@ class AppState(QObject):
     def is_running(self) -> bool:
         return self._runner_proc is not None and self._runner_proc.state() != QProcess.ProcessState.NotRunning
 
-    def start_maa_task(self, task_name: str, task_label: str, *, dry_run: bool = False) -> None:
+    def start_maa_task(
+        self, task_name: str, task_label: str, *, dry_run: bool = False, auto_recover: bool = False
+    ) -> None:
         if self.is_running:
             self.toast_requested.emit("warning", "任务正在运行", f"当前正在执行：{self._current_task_label}，请先停止")
             return
+        if not auto_recover:
+            self._cancel_stuck_auto_recovery()
 
         env_name = str(self.gui_settings.get("env", "prod"))
         ctrl = str(self.gui_settings.get("controller", "auto"))
@@ -915,7 +935,9 @@ class AppState(QObject):
         proc.errorOccurred.connect(self._on_proc_error)
 
         self._runner_proc = proc
+        self._current_task_name = task_name
         self._current_task_label = task_label
+        self._current_task_dry_run = dry_run
         self._stdout_buf = b""
         self._reset_stuck_watchdog()
         self._stuck_started_at = time.time()
@@ -939,6 +961,7 @@ class AppState(QObject):
 
     def stop_maa_task(self) -> None:
         """停止任务并关闭本账号云游戏外壳，避免无谓消耗云游戏时长。"""
+        self._cancel_stuck_auto_recovery()
         was_running = self.is_running and self._runner_proc is not None
         self._reset_stuck_watchdog()
         if was_running:
@@ -980,7 +1003,9 @@ class AppState(QObject):
 
         label = self._current_task_label
         self._runner_proc = None
+        self._current_task_name = ""
         self._current_task_label = ""
+        self._current_task_dry_run = False
         self._cloud_sleeping_until = ""
         self._reset_stuck_watchdog()
         self.task_state_changed.emit(False, "")
@@ -1004,10 +1029,20 @@ class AppState(QObject):
         self.benches_updated.emit()
         self._poll_files(force=True)
 
-        if exit_code == 0:
-            self.toast_requested.emit("success", "任务执行完成", f"{label} 已完成")
-        else:
-            self.toast_requested.emit("warning", "任务已中止或失败", f"{label} 退出码: {exit_code}")
+        auto_restart_pending = self._stuck_auto_pending_restart
+        give_up_in_progress = self._stuck_give_up_in_progress
+        self._stuck_give_up_in_progress = False
+        if auto_restart_pending:
+            self.log_received.emit(
+                f"[GUI] 任务已退出，{STUCK_AUTO_RESTART_DELAY_MS // 1000} 秒后自动重新启动任务..."
+            )
+        elif not give_up_in_progress:
+            if exit_code == 0:
+                self.toast_requested.emit("success", "任务执行完成", f"{label} 已完成")
+            else:
+                self.toast_requested.emit("warning", "任务已中止或失败", f"{label} 退出码: {exit_code}")
+        if auto_restart_pending:
+            QTimer.singleShot(STUCK_AUTO_RESTART_DELAY_MS, self._launch_auto_restart)
 
     def _on_proc_error(self, err: QProcess.ProcessError) -> None:
         if err == QProcess.ProcessError.FailedToStart:
@@ -1194,7 +1229,19 @@ class AppState(QObject):
         self._stuck_armed = False
         self._stuck_suspended = False
         self._stuck_last_crafting.clear()
+        self._stuck_armed_at = 0.0
         self._stuck_started_at = 0.0
+
+    def _cancel_stuck_auto_recovery(self) -> None:
+        self._stuck_auto_pending_restart = False
+        self._stuck_give_up_in_progress = False
+        self._stuck_after_capture = ""
+        self._stuck_auto_attempts = 0
+        self._stuck_started_at = 0.0
+        self._stuck_auto_task_name = ""
+        self._stuck_auto_task_label = ""
+        self._stuck_auto_task_dry_run = False
+        self._stuck_capture_token += 1
 
     def _all_benches_crafting(self) -> bool:
         return all(
@@ -1214,15 +1261,24 @@ class AppState(QObject):
             minutes = STUCK_IDLE_LIMIT_SEC // 60
             if all_crafting:
                 self._stuck_armed = True
+                self._stuck_armed_at = now
                 for dep in DEPARTMENTS:
                     self._stuck_last_crafting[dep] = now
+                if self._stuck_auto_attempts > 0:
+                    normal_msg = (
+                        f"✅ 卡顿自动恢复：第 {self._stuck_auto_attempts} 次自动重开后，"
+                        "4 个制造台均已恢复制造倒计时，继续监控"
+                    )
+                    self.log_received.emit(f"[GUI] {normal_msg}")
+                else:
+                    normal_msg = (
+                        f"✅ 卡顿监控正常：任务启动 {minutes} 分钟后，"
+                        "4 个制造台均在制造倒计时中，监控已开启"
+                    )
                 self.log_received.emit(
                     f"[GUI] 启动 {minutes} 分钟后已开启卡顿倒计时监控（4 个制造台均在倒计时制造中）"
                 )
-                self.notify_instance_action(
-                    f"✅ 卡顿监控正常：任务启动 {minutes} 分钟后，"
-                    "4 个制造台均在制造倒计时中，监控已开启"
-                )
+                self.notify_instance_action(normal_msg)
                 return
             pending_labels = "、".join(
                 DEPARTMENT_LABELS[dep]
@@ -1232,10 +1288,22 @@ class AppState(QObject):
                     and self.benches[dep].remaining_sec > 0
                 )
             )
+            prefix = (
+                f"第 {self._stuck_auto_attempts} 次自动重开启动"
+                if self._stuck_auto_attempts > 0
+                else "任务启动"
+            )
             self._trigger_stuck_alert(
-                f"任务启动后 {minutes} 分钟，{pending_labels} 仍未进入制造倒计时，可能卡住或停摆"
+                f"{prefix}后 {minutes} 分钟，{pending_labels} 仍未进入制造倒计时，可能卡住或停摆"
             )
             return
+
+        if (
+            self._stuck_auto_attempts > 0
+            and now - self._stuck_armed_at >= STUCK_AUTO_RESTART_STABLE_SEC
+        ):
+            self._stuck_auto_attempts = 0
+            self.log_received.emit("[GUI] 挂机已稳定运行，卡顿自动重开次数已清零")
 
         newly_stuck: list[str] = []
         for dep in DEPARTMENTS:
@@ -1259,28 +1327,153 @@ class AppState(QObject):
         )
 
     def _trigger_stuck_alert(self, detail: str) -> None:
-        msg = f"{detail}，已触发自动截图"
-        self.log_received.emit(f"[GUI] ⚠️ 卡顿告警: {msg}")
-        self.toast_requested.emit("warning", "检测到制造台卡顿", msg)
-        self.capture_stuck_screenshot("stuck")
-        self.notify_instance_action(f"⚠️ 卡顿告警：{msg}")
         self._stuck_armed = False
         self._stuck_suspended = True
         self._stuck_last_crafting.clear()
-        self.log_received.emit("[GUI] 卡顿监控已解除，等待人工处理（重新启动任务后恢复）")
+        self._stuck_armed_at = 0.0
+        if self._stuck_auto_attempts < STUCK_AUTO_RESTART_MAX:
+            next_attempt = self._stuck_auto_attempts + 1
+            action = "restart"
+            action_desc = f"将自动关闭游戏并重开（第 {next_attempt}/{STUCK_AUTO_RESTART_MAX} 次）"
+        else:
+            action = "give_up"
+            action_desc = (
+                f"已自动重开 {STUCK_AUTO_RESTART_MAX} 次仍未恢复，将关闭游戏并停止任务，请人工处理"
+            )
+        self._stuck_capture_token += 1
+        token = self._stuck_capture_token
+        self._stuck_after_capture = action
+        msg = f"{detail}，已触发自动截图，{action_desc}"
+        self.log_received.emit(f"[GUI] ⚠️ 卡顿告警: {msg}")
+        self.toast_requested.emit("warning", "检测到制造台卡顿", msg)
+        self.capture_stuck_screenshot(
+            "stuck",
+            on_done=lambda ok: self.stuck_capture_done.emit(token, ok),
+        )
+        self.notify_instance_action(f"⚠️ 卡顿告警：{msg}")
+        self.log_received.emit("[GUI] 卡顿监控已解除，等待自动重开完成后重新开启")
 
-    def capture_stuck_screenshot(self, tag: str = "stuck") -> None:
+    def _on_stuck_capture_done(self, token: int, _ok: bool) -> None:
+        if token != self._stuck_capture_token:
+            return
+        action = self._stuck_after_capture
+        self._stuck_after_capture = ""
+        if action == "restart":
+            self._begin_auto_restart_stop()
+        elif action == "give_up":
+            self._give_up_stuck_recovery()
+
+    def _begin_auto_restart_stop(self) -> None:
+        if not self.is_running or self._runner_proc is None:
+            self.log_received.emit("[GUI] 任务已不在运行，取消本次自动重开")
+            self._close_own_cloud_shell()
+            attempts = self._stuck_auto_attempts
+            self._cancel_stuck_auto_recovery()
+            self.notify_instance_action(
+                f"⚠️ 卡顿自动重开已取消：任务已不在运行，已关闭游戏（原定第 {attempts + 1}/{STUCK_AUTO_RESTART_MAX} 次）"
+            )
+            return
+        if self._current_task_name:
+            self._stuck_auto_task_name = self._current_task_name
+            self._stuck_auto_task_label = self._current_task_label
+            self._stuck_auto_task_dry_run = self._current_task_dry_run
+        if not self._stuck_auto_task_name:
+            is_profit = str(self.gui_settings.get("plan_mode", "queue")) == "profit"
+            self._stuck_auto_task_name = "BlackSiteProfitLoopEntry" if is_profit else "BlackSiteCraftLoopEntry"
+            self._stuck_auto_task_label = "联机最高时薪循环挂机" if is_profit else "静态队列循环挂机"
+        self._stuck_auto_attempts += 1
+        attempt = self._stuck_auto_attempts
+        self._stuck_auto_pending_restart = True
+        self._stuck_give_up_in_progress = False
+        self.log_received.emit(
+            f"[GUI] 第 {attempt}/{STUCK_AUTO_RESTART_MAX} 次自动关闭云游戏并重开："
+            "正在停止当前任务并关闭本账号云游戏外壳..."
+        )
+        self._stop_task_for_stuck_recovery()
+
+    def _stop_task_for_stuck_recovery(self) -> None:
+        was_running = self.is_running and self._runner_proc is not None
+        self._reset_stuck_watchdog()
+        self._stuck_suspended = True
+        if was_running:
+            self._runner_proc.terminate()
+            QTimer.singleShot(2500, self._force_kill_if_still_running)
+        self._close_own_cloud_shell()
+        if not was_running and self._stuck_auto_pending_restart:
+            QTimer.singleShot(STUCK_AUTO_RESTART_DELAY_MS, self._launch_auto_restart)
+
+    def _launch_auto_restart(self) -> None:
+        if not self._stuck_auto_pending_restart or self.is_running:
+            return
+        task_name = self._stuck_auto_task_name
+        label = self._stuck_auto_task_label
+        dry_run = self._stuck_auto_task_dry_run
+        self._stuck_auto_pending_restart = False
+        for b in self.benches.values():
+            b.status = "unknown"
+            b.remaining_sec = 0
+            b.finish_ts = 0.0
+            b.note = ""
+        self.benches_updated.emit()
+        try:
+            self.start_maa_task(task_name, label, dry_run=dry_run, auto_recover=True)
+        except Exception as exc:
+            self.log_received.emit(f"[GUI] ⚠️ 自动重开启动失败: {exc}")
+            self.notify_instance_action(
+                f"⚠️ 卡顿自动重开失败（第 {self._stuck_auto_attempts}/{STUCK_AUTO_RESTART_MAX} 次）："
+                f"重新启动任务失败（{exc}），已保持关闭游戏"
+            )
+            return
+        if not self.is_running:
+            self.log_received.emit("[GUI] ⚠️ 自动重开启动失败：任务进程未运行")
+            self.notify_instance_action(
+                f"⚠️ 卡顿自动重开失败（第 {self._stuck_auto_attempts}/{STUCK_AUTO_RESTART_MAX} 次）："
+                "重新启动任务未成功，已保持关闭游戏"
+            )
+            return
+        minutes = STUCK_IDLE_LIMIT_SEC // 60
+        self.log_received.emit(
+            f"[GUI] 第 {self._stuck_auto_attempts}/{STUCK_AUTO_RESTART_MAX} 次自动重开已启动，"
+            f"启动 {minutes} 分钟后监控将检查 4 个制造台是否全部恢复制造倒计时"
+        )
+        self.notify_instance_action(
+            f"🔄 卡顿自动重开：第 {self._stuck_auto_attempts}/{STUCK_AUTO_RESTART_MAX} 次已关闭游戏并重新启动任务，"
+            f"启动 {minutes} 分钟后检查 4 个制造台是否全部恢复制造倒计时"
+        )
+
+    def _give_up_stuck_recovery(self) -> None:
+        self._stuck_auto_pending_restart = False
+        self._stuck_armed = False
+        self._stuck_suspended = True
+        self._stuck_give_up_in_progress = self.is_running
+        self._stop_task_for_stuck_recovery()
+        self._stuck_suspended = True
+        max_n = STUCK_AUTO_RESTART_MAX
+        msg = f"已自动重开 {max_n} 次仍未恢复，已关闭云游戏并停止任务，请人工处理"
+        self.log_received.emit(f"[GUI] ⚠️ 卡顿自动恢复失败: {msg}")
+        self.toast_requested.emit("warning", "卡顿自动恢复失败", msg)
+        self.notify_instance_action(f"⚠️ 卡顿自动恢复失败：{msg}")
+
+    def capture_stuck_screenshot(
+        self, tag: str = "stuck", on_done: Callable[[bool], None] | None = None
+    ) -> None:
         env = str(self.gui_settings.get("env", "prod"))
         ctrl = str(self.gui_settings.get("controller", "auto"))
         port = int(self.gui_settings.get("cdp_port", 9229))
         worker = CaptureWorker(env, ctrl, port, parent=self, tag=tag)
         self._track_worker(worker)
 
+        def finish(ok: bool) -> None:
+            if on_done is not None:
+                on_done(ok)
+
         def on_ok(path: str) -> None:
             self.log_received.emit(f"[GUI] 已保存卡顿现场截图: {path}")
+            finish(True)
 
         def on_err(err: str) -> None:
             self.log_received.emit(f"[GUI] ⚠️ 卡顿现场截图失败: {err}")
+            finish(False)
 
         worker.captured.connect(on_ok)
         worker.failed.connect(on_err)
