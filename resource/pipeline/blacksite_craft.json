@@ -153,6 +153,17 @@
         "action": "Click",
         "post_delay": 800
     },
+    "BlackSitePriceChangeTitle": {
+        "recognition": "OCR",
+        "expected": "价格变动提醒",
+        "roi": [
+            210,
+            130,
+            200,
+            45
+        ],
+        "action": "DoNothing"
+    },
     "BlackSiteScanFreeStatus": {
         "recognition": "OCR",
         "expected": "空闲",

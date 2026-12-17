@@ -553,6 +553,14 @@ class BlackSiteCraftOrchestrator(CustomAction):
         sec_hint = self._check_security_verify(context, image)
         if sec_hint:
             raise SecurityVerifyRequiredError(sec_hint)
+
+        # 价格变动提醒的按钮是价格数字非文字，通用词表匹配不到且会误匹配红字，按标题识别后直接点确认
+        price_change = context.run_recognition("BlackSitePriceChangeTitle", image)
+        if price_change and price_change.hit:
+            self._click(context, 640, 504, post_delay_ms=800)
+            print("[MaaCraft] 检测到价格变动提醒，已按新价格确认购买")
+            return True
+
         confirm = context.run_recognition("BlackSiteDismissPopupConfirm", image)
         if not (confirm and confirm.hit):
             return False
