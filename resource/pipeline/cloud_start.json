@@ -7,6 +7,7 @@
         "next": [
             "BlackSiteCraftPageReady",
             "CloudGameLobbyReady",
+            "[JumpBack]CloudDismissAntiCheat",
             "[JumpBack]PopupDismissObservationNotice",
             "[JumpBack]ReadyRoomPressTab",
             "[JumpBack]PopupDismissEventContinue",
@@ -23,6 +24,38 @@
             "[JumpBack]GamePreloadingWait",
             "CloudStartLoginRequired"
         ]
+    },
+    "CloudAntiCheatTitle": {
+        "recognition": "OCR",
+        "expected": "安装反作弊预启动模式",
+        "roi": [
+            340,
+            175,
+            260,
+            45
+        ],
+        "action": "DoNothing"
+    },
+    "CloudAntiCheatCancelBtn": {
+        "recognition": "OCR",
+        "expected": "取消",
+        "roi": [
+            420,
+            440,
+            220,
+            60
+        ],
+        "action": "DoNothing"
+    },
+    "CloudDismissAntiCheat": {
+        "recognition": "And",
+        "all_of": [
+            "CloudAntiCheatTitle",
+            "CloudAntiCheatCancelBtn"
+        ],
+        "box_index": 1,
+        "action": "Click",
+        "post_delay": 1500
     },
     "GamePreloadingWait": {
         "recognition": "OCR",
