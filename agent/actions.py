@@ -115,6 +115,19 @@ class BlackSiteCraftOrchestrator(CustomAction):
             raise RuntimeError("MaaFramework 截图失败（返回 None）")
         return img
 
+    def _diag_capture(
+        self, context: Context, tag: str, img: np.ndarray | None = None
+    ) -> None:
+        """诊断抓帧，失败只记日志不影响主流程。"""
+        try:
+            frame = img if img is not None else self._grab_image(context)
+            path, _ = save_bgr_capture(
+                frame, tag, os.environ.get("MAADF_ENV", "prod")
+            )
+            print(f"[MaaCraft] 诊断现场截图({tag}): {path}")
+        except Exception as exc:
+            print(f"[MaaCraft] ⚠️ 诊断现场截图({tag})失败: {exc}")
+
     def _click(self, context: Context, x: int, y: int, post_delay_ms: int = 250) -> None:
         result = context.run_action(
             "BlackSiteClickAt",
@@ -345,13 +358,25 @@ class BlackSiteCraftOrchestrator(CustomAction):
 
         if "生产" in btn_text or "制造" in btn_text:
             print(f"[MaaCraft] 材料已齐，点击 {btn_text!r} ({click_xy}) 开始制造 {target}")
+            # 点生产前的详情页留证，便于事后核对按钮与材料状态
+            self._diag_capture(context, f"produce_before_{dep}", img)
             self._click(context, click_xy[0], click_xy[1], post_delay_ms=2500)
+            # 点完立刻抓一帧，区分"点击未生效/二次确认弹窗/页面跳走"三种情况
+            try:
+                after_click_img = self._grab_image(context)
+                self._diag_capture(context, f"produce_after_{dep}", after_click_img)
+                after_on_page = self._is_on_craft_page(context, after_click_img)
+                print(f"[MaaCraft] {target} 点生产后 2.5s：在制造页={after_on_page}")
+            except Exception as exc:
+                print(f"[MaaCraft] {target} 点生产后抓帧/复核失败: {exc}")
             # 回特勤处主界面复核该制造台确实已进入倒计时，确认开造成功后再扣减静态队列
             dash_img = self._ensure_back_on_craft_page(context)
             if not self._is_on_craft_page(context, dash_img):
+                self._diag_capture(context, f"produce_nopage_{dep}")
                 raise RuntimeError(f"{target} 点击生产后无法确认制造台状态")
             state, raw = self._scan_department_status(context, dash_img, dep)
             if state < 0:
+                self._diag_capture(context, f"produce_fail_{dep}", dash_img)
                 print(f"[MaaCraft] {target} 点击生产后未检测到制造倒计时 ({raw})，保留队列")
                 return False
             self._last_confirmed_craft = (dep, state, raw, time.time())
@@ -360,6 +385,7 @@ class BlackSiteCraftOrchestrator(CustomAction):
             return True
 
         print(f"[MaaCraft] {target} 当前按钮状态无法直接生产 ({btn_text!r})，跳过")
+        self._diag_capture(context, f"nobtn_{dep}", img)
         return False
 
     _LIST_OVERLAY_NOISE_KEYWORDS = (
