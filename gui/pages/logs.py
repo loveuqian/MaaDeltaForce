@@ -145,13 +145,10 @@ class LogPage(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "导出运行日志", str(PROJECT_ROOT / default_name), "Text Files (*.txt)")
         if not path:
             return
-        verbose = self.chk_verbose.isChecked()
+        # 导出始终为完整详细日志，不随界面「显示详细日志」勾选或关键词过滤变化
         lines = []
         for e in self._entries:
-            if verbose:
-                lines.append(f"[{e.timestamp}] {e.raw_text}")
-            elif e.user_text is not None:
-                lines.append(f"[{e.timestamp}] {e.user_text}")
+            lines.append(f"[{e.timestamp}] {e.raw_text}")
         Path(path).write_text("\n".join(lines), encoding="utf-8")
         self.state.toast_requested.emit("success", "导出成功", f"日志已保存到 {Path(path).name}")
 
