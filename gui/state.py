@@ -1343,6 +1343,11 @@ class AppState(QObject):
         self._stuck_capture_token += 1
         token = self._stuck_capture_token
         self._stuck_after_capture = action
+        bench_detail = "、".join(
+            f"{DEPARTMENT_LABELS[d]}:{self.benches[d].status}/{self.benches[d].note or '-'}"
+            for d in DEPARTMENTS
+        )
+        self.log_received.emit(f"[GUI] 卡顿告警时各台状态: {bench_detail}")
         msg = f"{detail}，已触发自动截图，{action_desc}"
         self.log_received.emit(f"[GUI] ⚠️ 卡顿告警: {msg}")
         self.toast_requested.emit("warning", "检测到制造台卡顿", msg)

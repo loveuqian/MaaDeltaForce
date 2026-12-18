@@ -280,7 +280,10 @@ class BlackSiteCraftOrchestrator(CustomAction):
                 modal_img = self._grab_image(context)
                 modal_title = context.run_recognition("BlackSiteBuyModalTitle", modal_img)
                 if not (modal_title and modal_title.hit):
-                    print("[MaaCraft] 未检测到一键补齐清单弹窗，复核按钮状态")
+                    print(
+                        f"[MaaCraft] 未检测到一键补齐清单弹窗，复核按钮状态"
+                        f"（第 {retry + 1} 次，按钮={btn_text!r}，提示={hint_text!r}）"
+                    )
                 else:
                     price_reco = context.run_recognition("BlackSiteScanPrice", modal_img)
                     price = None
@@ -618,23 +621,30 @@ class BlackSiteCraftOrchestrator(CustomAction):
 
     def _ensure_back_on_craft_page(self, context: Context, *, allow_enter: bool = True) -> np.ndarray:
         """若当前停留在提示弹窗/子页面/甚至大厅与ESC菜单，安全恢复到特勤处制造主页面。"""
-        for _ in range(3):
+        for attempt in range(3):
             img = self._grab_image(context)
-            if self._is_on_craft_page(context, img):
+            on_page = self._is_on_craft_page(context, img)
+            print(f"[MaaCraft] 恢复制造页 第 {attempt + 1}/3 次：on_craft_page={on_page}")
+            if on_page:
                 return img
             sec_hint = self._check_security_verify(context, img)
             if sec_hint:
                 raise SecurityVerifyRequiredError(sec_hint)
             if allow_enter and self._is_outside_blacksite(context, img):
                 print("[MaaCraft] 检测到已不在特勤处内（大厅/ESC菜单），调用 EnterBlackSiteEntry 自动返回...")
+                _enter_t0 = time.time()
                 context.run_task("EnterBlackSiteEntry")
                 img = self._grab_image(context)
-                if self._is_on_craft_page(context, img):
+                _on_page = self._is_on_craft_page(context, img)
+                print(f"[MaaCraft] EnterBlackSiteEntry 返回：耗时 {time.time() - _enter_t0:.1f}s，回到制造页={_on_page}")
+                if _on_page:
                     return img
                 continue
             if self._dismiss_popup_confirm(context, img):
+                print(f"[MaaCraft] 恢复制造页 第 {attempt + 1}/3 次：点掉了确认弹窗")
                 time.sleep(0.5)
                 continue
+            print(f"[MaaCraft] 恢复制造页 第 {attempt + 1}/3 次：未匹配弹窗，按 Esc")
             self._press_esc(context)
             time.sleep(0.6)
 
@@ -899,9 +909,12 @@ class BlackSiteCraftOrchestrator(CustomAction):
             if dry_run:
                 raise RuntimeError("当前不在特勤处制造主页面（dry_run 模式不自动跳转）")
             print("[MaaCraft] 当前不在特勤处制造主页面，尝试自动进入...")
+            _enter_t0 = time.time()
             context.run_task("EnterBlackSiteEntry")
             img = self._grab_image(context)
-            if not self._is_on_craft_page(context, img):
+            _on_page = self._is_on_craft_page(context, img)
+            print(f"[MaaCraft] EnterBlackSiteEntry 返回：耗时 {time.time() - _enter_t0:.1f}s，回到制造页={_on_page}")
+            if not _on_page:
                 raise RuntimeError("无法进入特勤处制造主页面，请检查游戏画面")
 
         status = self._scan_all_departments(context, img)
