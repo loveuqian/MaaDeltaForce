@@ -1144,6 +1144,61 @@ class BlackSiteCraftOrchestrator(CustomAction):
             traceback.print_exc()
             return CustomAction.RunResult(success=False)
 
+    def _precheck_local_bench_skip_login(
+        self, params: dict[str, Any], cycle_idx: int
+    ) -> dict[str, Any] | None:
+        """本地 4 台都在倒计时且离最近完工足够久时，跳过上游戏、直接休眠到点。"""
+        path = PROJECT_ROOT / "config" / "bench_state.json"
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        raw = data.get("benches") if isinstance(data, dict) else None
+        if not isinstance(raw, dict):
+            return None
+        now = time.time()
+        finishes: list[float] = []
+        for dep in DEPARTMENTS:
+            item = raw.get(dep)
+            if not isinstance(item, dict) or str(item.get("status") or "") != "crafting":
+                return None
+            ft = float(item.get("finish_ts") or 0.0)
+            if ft <= now:
+                return None
+            finishes.append(ft)
+        user_cfg = load_user_config()
+        if not self._resolve_bool_setting(params, user_cfg, "auto_exit_cloud_on_wait", True):
+            return None
+        exit_min_wait = int(
+            params.get("cloud_exit_min_wait")
+            or user_cfg.get("cloud_exit_min_wait")
+            or 600
+        )
+        wake_lead = int(
+            params.get("cloud_wake_lead_seconds")
+            or user_cfg.get("cloud_wake_lead_seconds")
+            or 150
+        )
+        wait_sec = min(finishes) - now + 30
+        if wait_sec < exit_min_wait:
+            return None
+        sleep_sec = max(30, int(wait_sec) - wake_lead)
+        hh, rem = divmod(sleep_sec, 3600)
+        mm, ss = divmod(rem, 60)
+        print(
+            f"[MaaCraft] 本地记录 4 台均在倒计时，距最近完工约 "
+            f"{int(wait_sec) // 3600}:{(int(wait_sec) % 3600) // 60:02d}:{int(wait_sec) % 60:02d}，"
+            f"跳过上游戏核对，直接休眠 {hh}:{mm:02d}:{ss:02d}（提前 {wake_lead}s 唤醒收菜）"
+        )
+        return {
+            "action": "close_shell_and_sleep",
+            "sleep_sec": sleep_sec,
+            "wake_lead": wake_lead,
+            "cycle_idx": cycle_idx,
+        }
+
     def _run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         params: dict[str, Any] = {}
         if argv.custom_action_param:
@@ -1161,6 +1216,19 @@ class BlackSiteCraftOrchestrator(CustomAction):
 
         self.last_sleep_request = None
         cycle_idx = int(params.get("cycle_idx", 0))
+
+        # 仅在任务首次启动时用本地快照选择跳过上游戏；唤醒/重连后照常上游戏核对
+        if (
+            cycle_idx == 0
+            and loop
+            and not dry_run
+            and runner_handles_shell_sleep
+        ):
+            skip_req = self._precheck_local_bench_skip_login(params, cycle_idx)
+            if skip_req:
+                self.last_sleep_request = skip_req
+                return CustomAction.RunResult(success=True)
+
         while not context.tasker.stopping:
             try:
                 remain_times, stash_full_deps, failed_deps = self._run_one_cycle(context, params, cycle_idx)
